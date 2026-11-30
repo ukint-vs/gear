@@ -220,10 +220,8 @@ fn restricted_calls_are_filtered_through_proxy_and_scheduler() {
         });
         System::set_block_number(2);
         Scheduler::on_initialize(2);
-        for (task, result) in tasks
-            .into_iter()
-            .zip([Err(filtered), Err(filtered), Err(filtered), Ok(())])
-        {
+        let expected = [Err(filtered), Err(filtered), Err(filtered), Ok(())];
+        for (task, result) in tasks.into_iter().zip(expected) {
             System::assert_has_event(RuntimeEvent::Scheduler(
                 pallet_scheduler::Event::Dispatched {
                     task,
