@@ -228,6 +228,10 @@ impl Contains<RuntimeCall> for TreasuryCallFilter {
         !matches!(
             call,
             RuntimeCall::Treasury(pallet_treasury::Call::spend_local { .. })
+                | RuntimeCall::Treasury(pallet_treasury::Call::spend {
+                    valid_from: Some(_),
+                    ..
+                })
                 | RuntimeCall::Bounties(pallet_bounties::Call::approve_bounty { .. })
         )
     }

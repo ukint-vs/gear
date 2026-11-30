@@ -54,13 +54,14 @@ fn propose_bounty() {
     ));
 }
 
-fn legacy_calls(bounty_id: u32) -> [RuntimeCall; 2] {
+fn filtered_calls(bounty_id: u32) -> [RuntimeCall; 3] {
     [
         RuntimeCall::Treasury(TreasuryCall::spend_local {
             amount: AMOUNT,
             beneficiary: MultiAddress::Id(beneficiary()),
         }),
         RuntimeCall::Bounties(BountyCall::approve_bounty { bounty_id }),
+        spend(AMOUNT, Some(3)),
     ]
 }
 
@@ -99,13 +100,13 @@ fn fund_treasury(amount: Balance) {
 }
 
 #[test]
-fn legacy_calls_are_filtered_directly_and_through_nested_utility() {
+fn restricted_calls_are_filtered_directly_and_through_nested_utility() {
     ext().execute_with(|| {
         propose_bounty();
         let filtered: DispatchError = frame_system::Error::<Runtime>::CallFiltered.into();
-        for (index, legacy) in legacy_calls(0).into_iter().enumerate() {
-            assert_noop!(dispatch(legacy.clone(), spender()), filtered);
-            let calls = || vec![spend(AMOUNT, None), legacy.clone(), spend(AMOUNT, None)];
+        for (index, call) in filtered_calls(0).into_iter().enumerate() {
+            assert_noop!(dispatch(call.clone(), spender()), filtered);
+            let calls = || vec![spend(AMOUNT, None), call.clone(), spend(AMOUNT, None)];
 
             assert_ok!(dispatch(
                 batch(vec![RuntimeCall::Utility(UtilityCall::batch_all {
@@ -129,10 +130,16 @@ fn legacy_calls_are_filtered_directly_and_through_nested_utility() {
         }
 
         System::reset_events();
-        let [local, bounty] = legacy_calls(0);
+        let [local, bounty, deferred] = filtered_calls(0);
         assert_ok!(dispatch(
             batch(vec![RuntimeCall::Utility(UtilityCall::force_batch {
-                calls: vec![spend(AMOUNT, None), local, bounty, spend(AMOUNT, None)],
+                calls: vec![
+                    spend(AMOUNT, None),
+                    local,
+                    bounty,
+                    deferred,
+                    spend(AMOUNT, None),
+                ],
             })]),
             spender(),
         ));
@@ -143,17 +150,17 @@ fn legacy_calls_are_filtered_directly_and_through_nested_utility() {
                 _ => None,
             })
             .collect::<Vec<_>>();
-        assert_eq!(failures, [filtered, filtered]);
+        assert_eq!(failures, [filtered; 3]);
         System::assert_has_event(RuntimeEvent::Utility(
             UtilityEvent::BatchCompletedWithErrors,
         ));
-        assert_eq!(Spends::<Runtime>::iter_keys().count(), 4);
+        assert_eq!(Spends::<Runtime>::iter_keys().count(), 5);
         assert_legacy_unchanged();
     });
 }
 
 #[test]
-fn legacy_calls_are_filtered_through_proxy_and_scheduler() {
+fn restricted_calls_are_filtered_through_proxy_and_scheduler() {
     ext().execute_with(|| {
         propose_bounty();
         let filtered = frame_system::Error::<Runtime>::CallFiltered.into();
@@ -163,7 +170,7 @@ fn legacy_calls_are_filtered_through_proxy_and_scheduler() {
             ProxyType::Any,
             0,
         ));
-        let calls = legacy_calls(0);
+        let calls = filtered_calls(0);
         for call in &calls {
             assert_ok!(dispatch(
                 RuntimeCall::Proxy(pallet_proxy::Call::proxy {
@@ -178,8 +185,30 @@ fn legacy_calls_are_filtered_through_proxy_and_scheduler() {
             }));
         }
 
-        let [local, bounty] = calls;
-        let tasks = [local, bounty, spend(AMOUNT, None)].map(|call| {
+        let [local, bounty, deferred] = calls;
+        let real = AccountKeyring::Alice.to_account_id();
+        assert_ok!(Balances::transfer_keep_alive(
+            signed(),
+            beneficiary().into(),
+            100 * UNITS,
+        ));
+        assert_ok!(Proxy::announce(
+            RuntimeOrigin::signed(beneficiary()),
+            real.clone().into(),
+            BlakeTwo256::hash_of(&deferred),
+        ));
+        assert_ok!(Proxy::proxy_announced(
+            signed(),
+            beneficiary().into(),
+            real.into(),
+            Some(ProxyType::Any),
+            Box::new(deferred.clone()),
+        ));
+        System::assert_last_event(RuntimeEvent::Proxy(pallet_proxy::Event::ProxyExecuted {
+            result: Err(filtered),
+        }));
+
+        let tasks = [local, bounty, deferred, spend(AMOUNT, None)].map(|call| {
             <Scheduler as Anon<BlockNumber, RuntimeCall, OriginCaller>>::schedule(
                 DispatchTime::At(2),
                 None,
@@ -193,7 +222,7 @@ fn legacy_calls_are_filtered_through_proxy_and_scheduler() {
         Scheduler::on_initialize(2);
         for (task, result) in tasks
             .into_iter()
-            .zip([Err(filtered), Err(filtered), Ok(())])
+            .zip([Err(filtered), Err(filtered), Err(filtered), Ok(())])
         {
             System::assert_has_event(RuntimeEvent::Scheduler(
                 pallet_scheduler::Event::Dispatched {
@@ -222,10 +251,10 @@ fn root_and_whitelist_enact_legacy_calls_and_existing_approvals_are_funded() {
         ));
         assert_ok!(Bounties::approve_bounty(spender(), 0));
 
-        for call in legacy_calls(1) {
+        for call in filtered_calls(1) {
             assert_ok!(dispatch(call, RuntimeOrigin::root()));
         }
-        for call in legacy_calls(2) {
+        for call in filtered_calls(2) {
             let call_hash = BlakeTwo256::hash_of(&call);
             assert_ok!(dispatch(
                 RuntimeCall::Whitelist(pallet_whitelist::Call::whitelist_call { call_hash }),
@@ -435,7 +464,10 @@ fn modern_spends_keep_their_validity_window_and_can_be_voided() {
     ext().execute_with(|| {
         let payout = |index| RuntimeCall::Treasury(TreasuryCall::payout { index });
         let valid_from = 3;
-        assert_ok!(dispatch(spend(AMOUNT, Some(valid_from)), spender()));
+        assert_ok!(dispatch(
+            spend(AMOUNT, Some(valid_from)),
+            RuntimeOrigin::root()
+        ));
         assert_noop!(
             dispatch(payout(0), signed()),
             TreasuryError::<Runtime>::EarlyPayout
