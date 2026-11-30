@@ -187,10 +187,11 @@ fn restricted_calls_are_filtered_through_proxy_and_scheduler() {
 
         let [local, bounty, deferred] = calls;
         let real = AccountKeyring::Alice.to_account_id();
+        let deposit = AnnouncementDepositBase::get() + AnnouncementDepositFactor::get();
         assert_ok!(Balances::transfer_keep_alive(
             signed(),
             beneficiary().into(),
-            100 * UNITS,
+            EXISTENTIAL_DEPOSIT + deposit,
         ));
         assert_ok!(Proxy::announce(
             RuntimeOrigin::signed(beneficiary()),
